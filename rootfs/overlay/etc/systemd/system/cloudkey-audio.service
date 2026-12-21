@@ -1,0 +1,12 @@
+[Unit]
+Description=BuzzTV Essential E2 sound outputs
+# alsa-restore would bring back an older state with the switches off
+After=alsa-restore.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cloudkey-audio
+
+[Install]
+WantedBy=sound.target

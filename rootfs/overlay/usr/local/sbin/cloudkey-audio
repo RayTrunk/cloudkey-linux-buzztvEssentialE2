@@ -1,0 +1,36 @@
+#!/bin/sh
+# Chooses where the sound goes: HDMI, the AV jack (AUX) or both. The choice is kept in /etc/cloudkey/audio.
+# Without an argument it applies the saved choice; cloudkey-audio.service does this at every start, because after a
+# start all switches of the sound card are off and no sound device can be opened.
+CONF=/etc/cloudkey/audio
+C=EssentialE2
+[ -e /proc/asound/$C ] || C=X96AIR	# name in older device trees
+usage() { echo "Usage: cloudkey-audio [hdmi|aux|both]   without an argument: apply the saved choice"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+s() { amixer -q -c $C sset "$1" "$2" || die "cannot set $1 on sound card $C"; }
+case "${1:-}" in
+	"") OUT=$(cat $CONF 2>/dev/null) ;;
+	hdmi|aux|both)
+		[ "$(id -u)" = 0 ] || die "Please run with sudo"
+		OUT=$1
+		mkdir -p "${CONF%/*}" && echo "$OUT" > $CONF || die "cannot write $CONF" ;;
+	-h|--help) usage; exit 0 ;;
+	*) usage >&2; exit 2 ;;
+esac
+HDMI=on AUX=on
+case "$OUT" in hdmi) AUX=off ;; aux) HDMI=off ;; esac
+
+s "FRDDR_A SRC 1 EN" on
+s "FRDDR_A SINK 1 SEL" "OUT 1"
+s "TDMOUT_B SRC SEL" "IN 0"
+s "TOHDMITX I2S SRC" "I2S B"
+s "TOHDMITX" $HDMI
+# AV jack, missing in older device trees
+if amixer -c $C scontrols | grep -q "'TOACODEC SRC'"; then
+	s "TOACODEC SRC" "I2S B"
+	s "TOACODEC OUT EN" $AUX
+	s "ACODEC" unmute
+	# The DAC starts at 0 %, which is silent. A volume set by the user is restored before by alsa-restore.service.
+	if amixer -c $C sget ACODEC | grep -q '\[0%\]'; then s "ACODEC" 228; fi	# -10 dB
+fi
+[ -z "${1:-}" ] || echo "Sound: HDMI $HDMI, AUX $AUX"

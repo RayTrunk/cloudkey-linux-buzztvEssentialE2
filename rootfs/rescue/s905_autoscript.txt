@@ -1,0 +1,5 @@
+echo "=== BuzzTV Essential E2 rescue: loading Image and device tree from SD card or USB ==="
+setenv bootargs "console=ttyAML0,115200n8 earlycon rdinit=/init loglevel=7"
+if fatload mmc 0 0x11000000 Image; then if fatload mmc 0 0x08000000 meson-sm1-buzztv-essential-e2.dtb; then booti 0x11000000 - 0x08000000; fi; fi
+if fatload usb 0 0x11000000 Image; then if fatload usb 0 0x08000000 meson-sm1-buzztv-essential-e2.dtb; then booti 0x11000000 - 0x08000000; fi; fi
+echo "=== rescue: loading failed, continuing with the normal boot ==="

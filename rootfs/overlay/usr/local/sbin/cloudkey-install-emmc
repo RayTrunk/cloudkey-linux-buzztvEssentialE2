@@ -1,0 +1,237 @@
+#!/bin/bash
+# Installs the running Debian from the USB stick or SD card onto the built-in eMMC of the BuzzTV Essential E2.
+#
+# The box has secure boot: it only starts the signed vendor boot loader, which is on the eMMC. Without it the box
+# is dead. This program therefore keeps the partition table and writes only inside the two existing partitions:
+#   p1  FAT32  sector  139264, 255 MiB   kernel, device tree, emmc_autoscript (started by the vendor U-Boot)
+#   p2  ext4   sector 2764800, the rest  Debian
+# Only the partition devices are opened for writing, the kernel does not let these reach the area outside of them.
+# boot0/boot1 are read-only while it works, and everything outside of the partitions is compared before and after. With any other partition table it refuses to work.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin LC_ALL=C.UTF-8
+
+P1_START=139264 P1_SIZE=522240 P2_START=2764800		# sectors of 512 bytes
+DTB=meson-sm1-buzztv-essential-e2.dtb
+MNT=/mnt/emmc-install
+SAVE=/root/emmc-backup-$(date +%Y%m%d-%H%M%S)
+
+usage() {
+	cat <<-END
+	Usage: cloudkey-install-emmc [options]
+	  (none)     install, asks before erasing the two partitions of the eMMC
+	  --check    only check whether the installation is possible, write nothing
+	  -y, --yes  do not ask
+	END
+}
+die() { echo "ERROR: $*" >&2; exit 1; }
+MODE=install YES=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--check) MODE=check ;;
+		-y|--yes) YES=1 ;;
+		-h|--help) usage; exit 0 ;;
+		*) usage >&2; exit 2 ;;
+	esac
+	shift
+done
+[ "$(id -u)" = 0 ] || die "Please run with sudo"
+tr '\0' '\n' < /proc/device-tree/compatible | grep -qx 'buzztv,essential-e2' || die "This is not a BuzzTV Essential E2"
+for c in sfdisk mkfs.vfat mkfs.ext4 fsck.vfat e2fsck blkid gzip diff flock; do
+	command -v $c > /dev/null || die "A program is missing: $c"
+done
+exec 9> /run/cloudkey-install-emmc.lock
+flock -n 9 || die "The installation is already running"
+
+# --- Find the devices: the medium holding / and the eMMC; the numbers differ between kernels ---
+ROOT=$(findmnt -no SOURCE /)
+SRC=/dev/$(lsblk -no PKNAME "$ROOT" 2>/dev/null | head -n1)
+[ -b "$SRC" ] || die "Cannot find the medium of $ROOT"
+if [ -n "${CK_TESTDISK:-}" ]; then	# tests only: a loop device instead of the eMMC
+	[[ "$CK_TESTDISK" =~ ^/dev/loop[0-9]+$ ]] || die "CK_TESTDISK must be a loop device"
+	EMMC=$CK_TESTDISK
+else
+	EMMC=""
+	for b in /sys/block/mmcblk*; do
+		[ "$(cat "$b/device/type" 2>/dev/null)" = MMC ] && [ -b "/dev/${b##*/}" ] || continue
+		[ -z "$EMMC" ] || die "More than one eMMC found"
+		EMMC=/dev/${b##*/}
+	done
+	[ -n "$EMMC" ] || die "No eMMC found"
+fi
+[ "$SRC" != "$EMMC" ] || die "Debian already runs from the eMMC"
+P1=${EMMC}p1 P2=${EMMC}p2
+[ "$(findmnt -no SOURCE /boot)" = "${ROOT%2}1" ] || die "/boot is not partition 1 of $SRC"
+[ ! -e /etc/cloudkey-firstboot ] || die "The first start is not finished, please restart once"
+for f in Image $DTB; do [ -s "/boot/$f" ] || die "/boot/$f is missing"; done
+INUSE=$(findmnt -rno SOURCE; tail -n +2 /proc/swaps)	# no pipe into grep -q: with pipefail it could miss a match
+if grep -q "^$EMMC" <<< "$INUSE"; then die "A partition of the eMMC is in use, unmount it first"; fi
+
+# --- The partition table must be exactly the known one ---
+T=$(sfdisk -d "$EMMC" 2>/dev/null) || die "The eMMC has no partition table. This program does not create one"
+part() {	# number, field
+	sed -n "s|^${EMMC}p$1 :||p" <<< "$T" | tr ',' '\n' | sed -n "s/^ *$2= *//p"
+}
+[ "$(grep -c "^$EMMC" <<< "$T")" = 2 ] && grep -qx 'label: dos' <<< "$T" &&
+	[ "$(part 1 start)/$(part 1 size)/$(part 1 type)" = "$P1_START/$P1_SIZE/c" ] &&
+	[ "$(part 2 start)/$(part 2 type)" = "$P2_START/83" ] ||
+	die "Unknown partition table on the eMMC, nothing was changed:"$'\n'"$T"
+SECTORS=$(blockdev --getsz "$EMMC")
+P2_SIZE=$(part 2 size)
+[ $((P2_START + P2_SIZE)) -le "$SECTORS" ] || die "Partition 2 ends behind the end of the eMMC"
+# the kernel must use the same borders as the table
+for n in 1 2; do
+	s=/sys/class/block/${EMMC##*/}p$n
+	[ -b "${EMMC}p$n" ] && [ "$(cat "$s/start")/$(cat "$s/size")" = "$(part $n start)/$(part $n size)" ] ||
+		die "The kernel does not use the partition table of the eMMC, please restart"
+done
+# The disk id may be 0. The kernel accepts this for root=PARTUUID=, blkid does not, so /etc/fstab gets UUIDs.
+DISKID=$(sed -n 's/^label-id: 0x//p' <<< "$T")
+[[ "$DISKID" =~ ^[0-9a-f]{8}$ ]] || die "Cannot read the disk id of the eMMC"
+PARTUUID=$DISKID-02
+for u in /sys/class/block/*/uevent; do
+	d=${u%/uevent}
+	if grep -qix "PARTUUID=$PARTUUID" "$u" && [ "${d##*/}" != "${P2##*/}" ]; then
+		die "/dev/${d##*/} has the same partition id as the eMMC, remove this medium"
+	fi
+done
+
+# --- Space ---
+USED=$(df -B1 --output=used / | tail -n1)
+[ $((P2_SIZE * 512)) -gt $((USED + USED / 5 + 268435456)) ] || die "The eMMC is too small for this system"
+BOOT_USED=$(df -B1 --output=used /boot | tail -n1)
+[ $((P1_SIZE * 512)) -gt $((BOOT_USED + 8388608)) ] || die "Partition 1 of the eMMC is too small for /boot"
+FREE=$(df -B1 --output=avail / | tail -n1)
+[ "$FREE" -gt $((1450 * 1048576)) ] || die "Not enough space on $SRC for the backup (up to 1450 MiB)"
+
+echo "Source:  $SRC, $(lsblk -dno SIZE "$SRC" | tr -d ' '), root $ROOT, $((USED / 1048576)) MiB used"
+echo "eMMC:    $EMMC, $(lsblk -dno SIZE "$EMMC" | tr -d ' ')"
+echo "Kept:    partition table, vendor boot loader and its data (sectors 0-$((P1_START - 1)) and $((P1_START + P1_SIZE))-$((P2_START - 1)), boot0, boot1)"
+echo "Erased:"
+for p in "$P1" "$P2"; do
+	t=$(blkid -p -s TYPE -o value "$p" || true) l=$(blkid -p -s LABEL -o value "$p" || true)
+	echo "         $p, $(lsblk -dno SIZE "$p" | tr -d ' '), now: ${t:-empty}${l:+ $l}"
+done
+if [ $MODE = check ]; then
+	echo "The installation is possible, nothing was written. To install: sudo cloudkey-install-emmc"
+	exit 0
+fi
+if [ -z "$YES" ]; then
+	echo
+	echo "ALL FILES IN THESE TWO PARTITIONS WILL BE ERASED, also the home directories of the system on them."
+	echo "Partition 2 is NOT saved. The boot loader and partition 1 are saved to $SAVE first."
+	read -rp "Type ERASE to continue: " a || true
+	[ "$a" = ERASE ] || die "Aborted, nothing was changed"
+fi
+
+# The whole disk cannot be set read-only here: the kernel would then refuse to write to its partitions, too.
+WRITING="" DONE=""
+cleanup() {
+	local rc=${1:-$?}
+	trap '' INT TERM HUP
+	trap - EXIT
+	umount "$MNT/boot" 2>/dev/null || true
+	umount "$MNT" 2>/dev/null || true
+	if [ -n "$WRITING" ] && [ -z "$DONE" ]; then
+		echo "ERROR: not finished. The eMMC does not contain a complete Debian, the box still starts from $SRC." >&2
+		echo "The installation can be repeated. Backup: $SAVE" >&2
+	fi
+	exit $rc
+}
+trap cleanup EXIT
+trap 'cleanup 130' INT TERM HUP	# not 'exit 130': in a running EXIT trap this would skip the cleanup
+for p in boot0 boot1; do [ ! -b "$EMMC$p" ] || blockdev --setro "$EMMC$p"; done
+outside() {	# checksums of everything outside of the partitions, read from the eMMC and not from the cache
+	local d
+	blockdev --flushbufs "$EMMC"
+	{ dd if="$EMMC" bs=1M iflag=count_bytes count=$((P1_START * 512)) status=none
+	  dd if="$EMMC" bs=1M iflag=skip_bytes,count_bytes skip=$(((P1_START + P1_SIZE) * 512)) \
+		count=$(((P2_START - P1_START - P1_SIZE) * 512)) status=none
+	  dd if="$EMMC" bs=1M iflag=skip_bytes skip=$(((P2_START + P2_SIZE) * 512)) status=none
+	} | sha256sum
+	for d in "${EMMC}boot0" "${EMMC}boot1"; do [ ! -b "$d" ] || sha256sum < "$d"; done
+}
+
+# --- 1. Backup to the medium: everything before partition 2, boot0, boot1 ---
+echo "Saving the boot loader and partition 1 ..."
+mkdir -p "$SAVE"
+chmod 700 "$SAVE"
+dd if="$EMMC" bs=1M iflag=count_bytes count=$((P2_START * 512)) status=none |
+	tee >(sha256sum | sed 's/-$/emmc-first-1350MiB.img/' > "$SAVE/SHA256SUMS.unpacked") | gzip -1 > "$SAVE/emmc-first-1350MiB.img.gz"
+for p in boot0 boot1; do [ ! -b "$EMMC$p" ] || dd if="$EMMC$p" of="$SAVE/emmc-$p.img" bs=1M status=none; done
+echo "$T" > "$SAVE/partition-table.txt"
+(cd "$SAVE" && sha256sum -- *.img* > SHA256SUMS)
+sync
+[ "$(gzip -dc "$SAVE/emmc-first-1350MiB.img.gz" | sha256sum | cut -d' ' -f1)" = \
+	"$(dd if="$EMMC" bs=1M iflag=count_bytes count=$((P2_START * 512)) status=none | sha256sum | cut -d' ' -f1)" ] ||
+	die "The backup differs from the eMMC, nothing was changed"
+BEFORE=$(outside)
+echo "Saved: $SAVE"
+
+# --- 2. Partition 2: Debian ---
+WRITING=1
+mkfs.ext4 -q -F -O ^orphan_file -L rootfs "$P2"
+mkdir -p "$MNT"
+mount "$P2" "$MNT"
+echo "Copying the system, this takes a few minutes ..."
+cp -ax --preserve=all / "$MNT/" 9>&-
+for d in tmp var/tmp; do find "$MNT/$d" -mindepth 1 -delete 2>/dev/null || true; done
+rm -rf "$MNT"/root/emmc-backup-*	# the backup stays on the medium
+
+# --- 3. Partition 1: kernel and device tree; the boot script comes last ---
+mkfs.vfat -F 32 -n BOOT "$P1" > /dev/null
+mkdir -p "$MNT/boot"
+mount -t vfat "$P1" "$MNT/boot"
+for f in /boot/*; do
+	case "${f##*/}" in s905_autoscript|System\ Volume\ Information) continue ;; esac
+	cp -r "$f" "$MNT/boot/"
+done
+U1=$(blkid -p -s UUID -o value "$P1") U2=$(blkid -p -s UUID -o value "$P2")
+[ -n "$U1" ] && [ -n "$U2" ] || die "Cannot read the UUIDs of the new filesystems"
+awk -v r="UUID=$U2" -v b="UUID=$U1" 'BEGIN { OFS = "\t" }
+	$1 !~ /^#/ && $2 == "/" { $1 = r } $1 !~ /^#/ && $2 == "/boot" { $1 = b } { print }' /etc/fstab > "$MNT/etc/fstab"
+grep -q "^UUID=$U2"$'\t/\t' "$MNT/etc/fstab" && grep -q "^UUID=$U1"$'\t/boot\t' "$MNT/etc/fstab" || die "Could not adapt /etc/fstab"
+
+# Legacy U-Boot script image like mkimage -T script; the CRC32 is taken from the trailer of gzip
+be32() { printf "\\x$(printf %08x "$1" | sed 's/../&\\x/g; s/\\x$//')"; }
+crc() { gzip -1 -c "$1" | tail -c 8 | od -An -N4 -tx1 | awk '{ print "0x" $4 $3 $2 $1 }'; }
+W=$(mktemp -d /run/emmc-script.XXXXXX)
+cat > "$W/txt" <<-END
+	echo "=== cloudkey-linux: Debian from the eMMC of the BuzzTV Essential E2 ==="
+	setenv bootargs "root=PARTUUID=$PARTUUID rootwait ro console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=3"
+	if fatload mmc 1 0x11000000 Image; then if fatload mmc 1 0x08000000 $DTB; then booti 0x11000000 - 0x08000000; fi; fi
+	echo "=== cloudkey-linux: loading from the eMMC failed ==="
+END
+{ be32 "$(stat -c %s "$W/txt")"; be32 0; cat "$W/txt"; } > "$W/data"
+head_of() {	# header with the given header CRC
+	be32 0x27051956; be32 "$1"; be32 "$(date +%s -r "$W/data")"; be32 "$(stat -c %s "$W/data")"; be32 0; be32 0
+	be32 "$(crc "$W/data")"; be32 $((5 << 24 | 22 << 16 | 6 << 8)); printf script; head -c 26 /dev/zero
+}
+head_of 0 > "$W/head"
+head_of "$(crc "$W/head")" | cat - "$W/data" > "$W/emmc_autoscript"
+[ "$(stat -c %s "$W/emmc_autoscript")" = $((64 + $(stat -c %s "$W/data"))) ] || die "Creating the boot script failed"
+
+# --- 4. Compare what is on the eMMC with the source, then activate it with the boot script ---
+echo "Comparing the copy ..."
+sync
+umount "$MNT/boot"; umount "$MNT"
+blockdev --flushbufs "$P1"; blockdev --flushbufs "$P2"
+mount "$P2" "$MNT"
+mount -t vfat "$P1" "$MNT/boot"
+diff -rq --no-dereference /usr "$MNT/usr" || die "The copy on the eMMC differs"
+for f in Image $DTB; do cmp "/boot/$f" "$MNT/boot/$f" || die "The kernel on the eMMC differs"; done
+cp "$W/emmc_autoscript" "$MNT/boot/emmc_autoscript"
+sync
+cmp "$W/emmc_autoscript" "$MNT/boot/emmc_autoscript"
+rm -rf "$W"
+umount "$MNT/boot"; umount "$MNT"
+e2fsck -fn "$P2" > /dev/null 2>&1 || die "The new filesystem of Debian has errors"
+fsck.vfat -n "$P1" > /dev/null || die "The new filesystem of /boot has errors"
+[ "$(outside)" = "$BEFORE" ] ||
+	die "THE AREA OF THE BOOT LOADER HAS CHANGED. Do not switch the box off. Backup: $SAVE"
+[ "$(sfdisk -d "$EMMC")" = "$T" ] || die "THE PARTITION TABLE HAS CHANGED. Do not switch the box off. Backup: $SAVE"
+DONE=1
+
+echo
+echo "Done. Debian is on the eMMC, the boot loader is unchanged."
+echo "Shut down (sudo poweroff), pull the plug, remove $SRC and plug the box in again."
+echo "With the USB stick or SD card inserted the box starts from that."
