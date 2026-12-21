@@ -8,6 +8,10 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- TMPDIR=/var/tmp
 export KBUILD_BUILD_USER=cloudkey-linux KBUILD_BUILD_HOST=buzztvEssentialE2
 export LOCALVERSION=	# set (empty): no "+" for a git tree that is not on a tag
+for p in "$R"/patches/linux/*.patch; do	# applied once; a tree that already has it is left as it is
+	if git -C "$T" apply --check -R "$p" 2> /dev/null; then echo "already applied: ${p##*/}"
+	else git -C "$T" apply "$p" && echo "applied: ${p##*/}"; fi
+done
 cp "$R/dts/meson-sm1-buzztv-essential-e2.dts" "$T/arch/arm64/boot/dts/amlogic/"
 grep -q meson-sm1-buzztv-essential-e2.dtb "$T/arch/arm64/boot/dts/amlogic/Makefile" ||
 	echo 'dtb-$(CONFIG_ARCH_MESON) += meson-sm1-buzztv-essential-e2.dtb' >> "$T/arch/arm64/boot/dts/amlogic/Makefile"

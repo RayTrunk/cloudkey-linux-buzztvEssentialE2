@@ -23,7 +23,7 @@ Bluetooth chip. This is not the BuzzTV E2 or E2 SE, which have other hardware.
 | WiFi | the driver and firmware load, networks are found on 2.4 and 5 GHz; connecting untested |
 | Bluetooth | works, device search; pairing untested |
 | GPU (Mali-G31, `panfrost`) | works with Mesa, up to 800 MHz; not included in the image |
-| Video | 720p60 H.264 plays in software with mpv; the hardware decoder (`meson_vdec`, staging) hangs with H.264 |
+| Video decoder | H.264 and VP9 in hardware, bit-exact, up to 1080p60 tested; see [Video playback](#video-playback). HEVC and MPEG-1/2 untested |
 | Power off | stops the system, then the plug must be pulled, see [Power off](#power-off) |
 | eMMC installer | works, installed and started from the eMMC on one box |
 | OTG port (USB 2.0), microSD, IR remote, LEDs, S/PDIF | untested |
@@ -146,15 +146,40 @@ long as it is plugged in.
 
 ## Video playback
 
-The video decoder of the S905X3 has only a stateful driver in staging (`meson_vdec`), which hangs with
-H.264, and no V4L2 request API. Video therefore plays in software: 720p60 H.264 decodes at about 255
-frames per second, and mpv plays it with about a quarter of the CPU. The ffmpeg and mpv build of the
-[X96H project](https://github.com/RayTrunk/cloudkey-linux-x96H) works here as well (without hardware
-decoding). Music and internet radio need only mpv:
+The kernel contains the video decoder of
+[meson-sm1-codecs](https://github.com/ray38080289/meson-sm1-codecs) (`patches/linux/`) instead of the
+`meson_vdec` of the kernel, which hangs with H.264 on this chip. It is a V4L2 mem2mem decoder: ffmpeg and
+mpv use it as `h264_v4l2m2m`, `vp9_v4l2m2m` and so on (`hwdec=v4l2m2m-copy` in mpv).
+
+Measured on this box, 20 s of a YouTube video (1200 frames), every frame identical to software decoding:
+
+| Video | CPU time in software (4 threads) | CPU time with the decoder |
+|---|---|---|
+| H.264 1280x720 60 fps | 18.1 s | 1.0 s |
+| H.264 1920x1080 60 fps | 41.6 s | 1.3 s |
+| VP9 1280x720 60 fps | 18.1 s | 0.5 s |
+
+In mpv on a 1080p screen the CPU load for H.264 1080p60 drops from 49 % to 8 %. H.264 decoding logs
+"VIFIFO usage > VIFIFO size" in the kernel log; the frames are still correct. Only one video can be
+decoded at a time: while mpv plays, a second decoder gets no frames.
+
+The firmware for H.264 and VP9 comes from the Debian package `firmware-misc-nonfree`, the one for HEVC and
+MPEG-1/2 from [CoreELEC](https://github.com/CoreELEC/media_modules-aml) (`tools/fetch-vdec-firmware.py`,
+checked by SHA-256, in `/usr/lib/firmware/updates`).
+
+ffmpeg and mpv: the build of the [X96H project](https://github.com/RayTrunk/cloudkey-linux-x96H)
+(`cloudkey-media-arm64.tar.gz`) works here too. Install it as described there, then for example:
 
 ```sh
+/opt/cloudkey-media/bin/mpv --hwdec=v4l2m2m-copy \
+    --ytdl-format="bestvideo[vcodec^=vp09][height<=1080]+bestaudio" "https://www.youtube.com/watch?v=..."
 /opt/cloudkey-media/bin/mpv --no-video https://liveradio.swr.de/sw282p3/swr3/play.mp3
 ```
+
+Run it on the console, not inside a desktop. YouTube needs a current
+[yt-dlp](https://github.com/yt-dlp/yt-dlp). Without access to the GPU (`/dev/dri/renderD128`, group
+`render`) mpv falls back to software rendering and drops most frames: the user created at the first login
+is in this group.
 
 ## Fixes compared to other images
 
@@ -165,6 +190,7 @@ decoding). Music and internet radio need only mpv:
   "clk: Disabling unused clocks".
 - USB OTG controller in dual role mode; in host only mode its driver did not start.
 - HDMI and AV sound are switched on after `alsa-restore.service`; a udev rule was too early.
+- Video decoder of meson-sm1-codecs in the kernel (see above).
 - The eMMC installer keeps the vendor boot loader and its partition layout. Installers of other images
   that write their own U-Boot to the eMMC leave this box unable to start.
 - Kernel messages stay off the console (`loglevel=3`), so they do not cover the login.
@@ -175,9 +201,10 @@ Requires Debian 13 (WSL works) with `gcc-aarch64-linux-gnu`, `mmdebstrap`, `qemu
 `device-tree-compiler`, `dosfstools`, `mtools` and the usual kernel build packages.
 
 1. **Kernel:** check out Linux `v7.3.6`, then `tools/build-kernel.sh LINUX_TREE BUILD_DIR OUT_DIR`
-   (configuration: `kernel/config` plus `kernel/debian.config`, device tree:
+   (applies `patches/linux/`; configuration: `kernel/config` plus `kernel/debian.config`, device tree:
    `dts/meson-sm1-buzztv-essential-e2.dts`)
-2. **Root filesystem:** `rootfs/build.sh OUT_DIR` (optionally with your own `authorized_keys` file)
+2. **Root filesystem:** `rootfs/build.sh OUT_DIR` (optionally with your own `authorized_keys` file); it
+   downloads the decoder firmware of CoreELEC, see above
 3. **Image:** `tools/build-image.sh rootfs/rootfs.tar IMAGE.img`
 
 No boot loader is built: the box only starts the signed one of the vendor.
@@ -190,9 +217,12 @@ It does not write anything to the eMMC by itself.
 ## Credits and licenses
 
 Built on [Linux](https://kernel.org) and [Debian](https://www.debian.org). The device tree is based on
-the one of the X96 Air in the kernel. The `cloudkey-*` programs come from
+the one of the X96 Air in the kernel. The video decoder is from
+[meson-sm1-codecs](https://github.com/ray38080289/meson-sm1-codecs), its firmware partly from
+[CoreELEC](https://github.com/CoreELEC/media_modules-aml). The `cloudkey-*` programs come from
 [UCKG2PLUS](https://github.com/RayTrunk/UCKG2PLUS).
 
 The scripts and documentation in this repository are under the [MIT license](LICENSE). This does not
-cover `dts/` (GPL-2.0+ OR MIT, as marked). The kernel and the Debian packages in the images keep their
-own licenses.
+cover `dts/` (GPL-2.0+ OR MIT, as marked) and `patches/linux/` (GPL-2.0, like the kernel). The kernel, the
+Debian packages and the decoder firmware in the images keep their own licenses; the Amlogic firmware is
+not part of this repository.

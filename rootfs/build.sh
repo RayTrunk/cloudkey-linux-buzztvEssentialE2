@@ -22,6 +22,9 @@ gunzip -c "$KOUT/modules-$KREL.tar.gz" > "$TMP/modules.tar"	# lib/modules/$KREL/
 mkdir -p "$TMP/boot"
 cp "$IMAGE" "$TMP/boot/Image"
 cp "$KOUT/$DTB" "$KOUT/config-$KREL" "$TMP/boot/"
+# video decoder firmware that Debian does not ship (HEVC, MPEG-1/2); H.264 and VP9 come with firmware-misc-nonfree
+mkdir -p "$TMP/fw"
+python3 -I ../tools/fetch-vdec-firmware.py "$TMP/fw"
 
 # sync-in keeps the owner and, from a Windows drive, also the mode: set both for the image
 OVERLAY_FILES=$(cd overlay && find . -mindepth 1 -printf '/%P ')
@@ -37,6 +40,9 @@ HOOKS=(
   # login overview: 20-cloudkey-sysinfo shows the kernel, so no uname line and no long text from Debian
   --customize-hook="rm -f \"\$1/etc/update-motd.d/10-uname\" && : > \"\$1/etc/motd\""
   --customize-hook="sync-in $TMP/boot /boot"
+  --customize-hook="mkdir -p \"\$1/usr/lib/firmware/updates\""
+  --customize-hook="sync-in $TMP/fw /usr/lib/firmware/updates"
+  --customize-hook="chroot \"\$1\" chown -R root:root /usr/lib/firmware/updates"
   --customize-hook="chroot \"\$1\" chown -R root:root /boot"
   --customize-hook="tar-in $TMP/modules.tar /usr"
   # tar-in keeps the owners of the archives, also of /usr/lib
@@ -55,7 +61,7 @@ if [ -n "$KEYS" ]; then
   HOOKS+=(--customize-hook="mkdir -p -m 700 \"\$1/root/.ssh\"" --customize-hook="upload $KEYS /root/.ssh/authorized_keys" --customize-hook="chmod 600 \"\$1/root/.ssh/authorized_keys\"")
 fi
 mmdebstrap --mode=unshare --arch=arm64 --variant=minbase \
-  --include=systemd-sysv,udev,dbus,systemd-resolved,systemd-timesyncd,openssh-server,iproute2,iputils-ping,kmod,ca-certificates,curl,nano,less,procps,e2fsprogs,util-linux,fdisk,sudo,apt-utils,wireless-regdb,linux-sysctl-defaults,iw,wpasupplicant,whiptail,cloud-guest-utils,device-tree-compiler,ethtool,alsa-utils,dosfstools,firmware-realtek \
+  --include=systemd-sysv,udev,dbus,systemd-resolved,systemd-timesyncd,openssh-server,iproute2,iputils-ping,kmod,ca-certificates,curl,nano,less,procps,e2fsprogs,util-linux,fdisk,sudo,apt-utils,wireless-regdb,linux-sysctl-defaults,iw,wpasupplicant,whiptail,cloud-guest-utils,device-tree-compiler,ethtool,alsa-utils,dosfstools,firmware-realtek,firmware-misc-nonfree \
   "${HOOKS[@]}" \
   trixie rootfs.tar \
   "deb http://deb.debian.org/debian trixie main non-free-firmware" \
