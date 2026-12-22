@@ -27,19 +27,19 @@ Bluetooth chip. This is not the BuzzTV E2 or E2 SE, which have other hardware.
 | Power off | stops the system, then the plug must be pulled, see [Power off](#power-off) |
 | eMMC installer | works, installed and started from the eMMC on one box |
 | OTG port (USB 2.0), microSD, IR remote, LEDs, S/PDIF | untested |
-| Kernel updates | `cloudkey-update --file` works; download from a release and rollback untested |
+| Kernel updates | `cloudkey-update --file` works on the box; download from a release and rollback tested only in a test directory on a PC |
 
 ## Installation
 
 You need a USB stick or microSD card of at least 4 GB and either an HDMI screen with a USB keyboard or a
 serial console (115200 baud, header `TX RX 3.3V GND` next to the USB 3.0 port; connect only TX, RX and GND).
 
-No release has been published yet: build the image as described in [Building](#building).
-
-1. Write the image to the stick or card, e.g. with balenaEtcher or Raspberry Pi Imager. On Linux:
+1. Download `cloudkey-linux-buzztvessentiale2-*.img.xz` from the
+   [releases](https://github.com/RayTrunk/cloudkey-linux-buzztvEssentialE2/releases) and write it to the stick
+   or card, e.g. with balenaEtcher or Raspberry Pi Imager. On Linux:
 
    ```sh
-   sudo dd if=buzztv-essential-e2-debian.img of=/dev/sdX bs=4M conv=fsync
+   xzcat cloudkey-linux-buzztvessentiale2-*.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
    ```
 
 2. Insert it and connect power. The vendor U-Boot looks for `s905_autoscript` on a microSD card, then on
