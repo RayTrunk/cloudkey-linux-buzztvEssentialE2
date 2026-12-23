@@ -1,0 +1,72 @@
+media: meson: vdec: fix H.264 size changes and polling before the first one
+
+- Return an empty LAST buffer when the picture size changes. GStreamer (WebKit) waited for it forever.
+- Do not report an error to poll() while the picture size is not known yet: 3 of 10 starts failed.
+- Free the motion vector buffer of the previous size.
+
+Tested on the BuzzTV Essential E2 with v4l2h264dec: 360p, 540p, 720p and 1080p in turn.
+Streams of 480x270 still give no picture now and then.
+
+--- a/drivers/staging/media/meson/vdec/codec_h264.c
++++ b/drivers/staging/media/meson/vdec/codec_h264.c
+@@ -303,6 +303,11 @@
+ 	mb_height = ALIGN(h264->mb_height, 4);
+ 	mb_total = mb_width * mb_height;
+ 
++	/* Left from the previous size */
++	if (h264->ref_vaddr)
++		dma_free_coherent(core->dev, h264->ref_size,
++				  h264->ref_vaddr, h264->ref_paddr);
++
+ 	h264->ref_size = mb_total * MB_MV_SIZE * h264->max_refs;
+ 	h264->ref_vaddr = dma_alloc_coherent(core->dev, h264->ref_size,
+ 					     &h264->ref_paddr, GFP_KERNEL);
+@@ -359,6 +364,13 @@
+ 
+ 	codec_h264_set_par(sess);
+ 	amvdec_src_change(sess, frame_width, frame_height, h264->max_refs + 5, 8);
++
++	/*
++	 * The firmware has returned all frames of the old size by now. Userspace
++	 * waits for a buffer with the LAST flag before it sets up CAPTURE anew.
++	 */
++	if (sess->streamon_cap && sess->status == STATUS_NEEDS_RESUME)
++		amvdec_dst_buf_done_empty_last(sess);
+ }
+ 
+ /*
+--- a/drivers/staging/media/meson/vdec/vdec.c
++++ b/drivers/staging/media/meson/vdec/vdec.c
+@@ -1441,6 +1441,23 @@
+ 	return ret;
+ }
+ 
++/*
++ * The bitstream goes to the VIFIFO before the picture size is known, so that
++ * the OUTPUT queue may be empty while userspace waits for the source change
++ * event and CAPTURE is not streaming yet. This is not an error.
++ */
++static __poll_t vdec_poll(struct file *file, struct poll_table_struct *wait)
++{
++	struct amvdec_session *sess = file_to_amvdec_session(file);
++	__poll_t rc = v4l2_m2m_fop_poll(file, wait);
++
++	if ((rc & EPOLLERR) && sess->streamon_out && !sess->streamon_cap &&
++	    !v4l2_m2m_get_src_vq(sess->m2m_ctx)->error)
++		rc &= ~EPOLLERR;
++
++	return rc;
++}
++
+ static int vdec_close(struct file *file)
+ {
+ 	struct amvdec_session *sess = file_to_amvdec_session(file);
+@@ -1465,7 +1482,7 @@
+ 	.open = vdec_open,
+ 	.release = vdec_close,
+ 	.unlocked_ioctl = video_ioctl2,
+-	.poll = v4l2_m2m_fop_poll,
++	.poll = vdec_poll,
+ 	.mmap = v4l2_m2m_fop_mmap,
+ };
+ 
