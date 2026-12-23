@@ -1,0 +1,26 @@
+media: meson: vdec: decode again after a flush at a size change or at the end
+
+The m2m context counts as stopped after every LAST buffer, and STREAMOFF does not clear that. Decoding
+never started again when a player seeked right after a size change or at the end of the stream. Also
+drop a source change or drain that STREAMOFF has interrupted.
+
+Tested on the BuzzTV Essential E2 with v4l2h264dec: seeks at the end of the stream, seeks during size
+changes and seeks in YouTube (WPE WebKit).
+
+--- a/drivers/staging/media/meson/vdec/vdec.c
++++ b/drivers/staging/media/meson/vdec/vdec.c
+@@ -738,6 +738,14 @@
+ 
+ 	sess->should_stop = 0;
+ 	sess->last_pending = false;
++	/*
++	 * STREAMOFF may have interrupted a source change or a drain, or have
++	 * followed a LAST buffer, after which the m2m context counts as
++	 * stopped. Any of these would keep the new stream from being decoded.
++	 */
++	v4l2_m2m_clear_state(sess->m2m_ctx);
++	WRITE_ONCE(sess->source_change_pending, false);
++	WRITE_ONCE(sess->draining, 0);
+ 	sess->keyframe_found = 0;
+ 	sess->last_offset = 0;
+ 	sess->wrap_count = 0;
