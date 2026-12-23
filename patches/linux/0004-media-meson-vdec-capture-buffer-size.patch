@@ -1,0 +1,21 @@
+media: meson: vdec: fix the size of the CAPTURE buffers
+
+The decoder writes lines of a multiple of 64 pixels and whole macroblocks, but the size was calculated
+from the plain width and height. For 480x270, 1440x1080 and 3840x2160 the buffers were too small: the
+decoder wrote past their end, and ffmpeg and GStreamer crashed reading them.
+
+Tested on the BuzzTV Essential E2: 480x270, 640x360, 960x540, 1280x720 and 1920x1080 are identical to
+software decoding, every frame.
+
+--- a/drivers/staging/media/meson/vdec/vdec.c
++++ b/drivers/staging/media/meson/vdec/vdec.c
+@@ -41,7 +41,8 @@
+ 		return ALIGN(width, 64) *
+ 			ALIGN(height, codec_ops->canvas_height_align);
+ 
+-	return ALIGN(width * height, SZ_64K);
++	/* The decoder writes whole macroblocks and lines of a multiple of 64 */
++	return ALIGN(ALIGN(width, 64) * ALIGN(height, 32), SZ_64K);
+ }
+ 
+ u32 amvdec_get_output_size(struct amvdec_session *sess)
