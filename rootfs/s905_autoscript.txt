@@ -1,5 +1,6 @@
 echo "=== cloudkey-linux: Debian for the BuzzTV Essential E2 ==="
-setenv bootargs "root=PARTUUID=@ROOT_PARTUUID@ rootwait ro console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=3"
+if fatload mmc 0 0x14000000 logo.bmp; then osd open; osd clear; bmp display 0x14000000; bmp scale; else if fatload usb 0 0x14000000 logo.bmp; then osd open; osd clear; bmp display 0x14000000; bmp scale; fi; fi
+setenv bootargs "root=PARTUUID=@ROOT_PARTUUID@ rootwait ro console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=3 systemd.show_status=auto"
 if fatload mmc 0 0x11000000 Image; then if fatload mmc 0 0x08000000 meson-sm1-buzztv-essential-e2.dtb; then booti 0x11000000 - 0x08000000; fi; fi
 if fatload usb 0 0x11000000 Image; then if fatload usb 0 0x08000000 meson-sm1-buzztv-essential-e2.dtb; then booti 0x11000000 - 0x08000000; fi; fi
 echo "=== cloudkey-linux: loading failed, continuing with the normal boot ==="

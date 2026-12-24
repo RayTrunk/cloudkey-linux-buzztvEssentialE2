@@ -197,7 +197,8 @@ crc() { gzip -1 -c "$1" | tail -c 8 | od -An -N4 -tx1 | awk '{ print "0x" $4 $3 
 W=$(mktemp -d /run/emmc-script.XXXXXX)
 cat > "$W/txt" <<-END
 	echo "=== cloudkey-linux: Debian from the eMMC of the BuzzTV Essential E2 ==="
-	setenv bootargs "root=PARTUUID=$PARTUUID rootwait ro console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=3"
+	if fatload mmc 1 0x14000000 logo.bmp; then osd open; osd clear; bmp display 0x14000000; bmp scale; fi
+	setenv bootargs "root=PARTUUID=$PARTUUID rootwait ro console=ttyAML0,115200 console=tty1 consoleblank=0 loglevel=3 systemd.show_status=auto"
 	if fatload mmc 1 0x11000000 Image; then if fatload mmc 1 0x08000000 $DTB; then booti 0x11000000 - 0x08000000; fi; fi
 	echo "=== cloudkey-linux: loading from the eMMC failed ==="
 END
