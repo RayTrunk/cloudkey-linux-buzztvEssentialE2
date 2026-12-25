@@ -1,0 +1,54 @@
+media: meson: vdec: give the right CAPTURE buffer back to the firmware
+
+The firmware numbers the CAPTURE buffers in the order in which they were queued when the canvases were set
+up, but a buffer queued again was given back with its vb2 index. Both are only the same as long as the
+buffers are queued in the order of their indices. After a seek, a browser still shows one buffer and queues
+it last, so all numbers behind it are shifted: the firmware then decodes into pictures that are still being
+shown, seen as stripes and flicker in YouTube.
+
+Tested on the BuzzTV Essential E2 with this order of 14 buffers, comparing each picture when it is dequeued
+and before it is queued again: 47 of 1511 pictures were overwritten, now 0 of 2516.
+
+--- a/drivers/staging/media/meson/vdec/vdec.c
++++ b/drivers/staging/media/meson/vdec/vdec.c
+@@ -105,12 +105,29 @@
+ 	return codec_ops->can_recycle && codec_ops->recycle;
+ }
+ 
++/*
++ * The firmware numbers the CAPTURE buffers in the order in which they were
++ * queued when the canvases were set up. This is not the order of the vb2
++ * indices after a flush.
++ */
++static int vdec_vb2_idx_to_fw_idx(struct amvdec_session *sess, u32 vb2_idx)
++{
++	u32 i;
++
++	for (i = 0; i < sess->num_dst_bufs; i++)
++		if (sess->fw_idx_to_vb2_idx[i] == vb2_idx)
++			return i;
++
++	return -ENOENT;
++}
++
+ static int vdec_recycle_thread(void *data)
+ {
+ 	struct amvdec_session *sess = data;
+ 	struct amvdec_core *core = sess->core;
+ 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
+ 	struct amvdec_buffer *tmp, *n;
++	int fw_idx;
+ 
+ 	while (!kthread_should_stop()) {
+ 		mutex_lock(&sess->bufs_recycle_lock);
+@@ -118,7 +135,9 @@
+ 			if (!codec_ops->can_recycle(core))
+ 				break;
+ 
+-			codec_ops->recycle(core, tmp->vb->index);
++			fw_idx = vdec_vb2_idx_to_fw_idx(sess, tmp->vb->index);
++			if (fw_idx >= 0)
++				codec_ops->recycle(core, fw_idx);
+ 			list_del(&tmp->list);
+ 			kfree(tmp);
+ 		}
