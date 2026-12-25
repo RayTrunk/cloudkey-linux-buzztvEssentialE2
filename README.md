@@ -26,7 +26,8 @@ Bluetooth chip. This is not the BuzzTV E2 or E2 SE, which have other hardware.
 | Video decoder | H.264 and VP9 in hardware, bit-exact, up to 1080p60 tested; see [Video playback](#video-playback). HEVC and MPEG-1/2 untested |
 | Power off | stops the system, then the plug must be pulled, see [Power off](#power-off) |
 | eMMC installer | works, installed and started from the eMMC on one box |
-| OTG port (USB 2.0), microSD, IR remote, LEDs, S/PDIF | untested |
+| IR remote | works with the [TV interface](#tv-interface-optional): NEC, RC-5, RC-6, JVC, Sony, Sanyo and Sharp; new remotes are taught in its settings |
+| OTG port (USB 2.0), microSD, LEDs, S/PDIF | untested |
 | Kernel updates | `cloudkey-update --file` works on the box; download from a release and rollback tested only in a test directory on a PC |
 
 ## Installation
@@ -52,6 +53,21 @@ serial console (115200 baud, header `TX RX 3.3V GND` next to the USB 3.0 port; c
    `sudo cloudkey-config` to set the time zone, WiFi and more, see [Settings](#settings).
 
 After every login an overview shows the kernel, temperature, memory, storage and network addresses.
+
+### TV interface (optional)
+
+[cloudkey-media](https://github.com/RayTrunk/cloudkey-media) turns the box into a TV box with live TV, YouTube, radio,
+news and weather. It comes from our [package repository](https://github.com/RayTrunk/cloudkey-apt):
+
+```sh
+curl -fLO https://raytrunk.github.io/cloudkey-apt/cloudkey-archive-keyring.deb
+sudo apt install ./cloudkey-archive-keyring.deb
+sudo apt update
+sudo apt install cloudkey-media cloudkey-mpv
+sudo systemctl enable --now cloudkey-media@$USER   # starts it on the TV, now and at every boot
+```
+
+YouTube needs decoder fixes that are not in the kernel of release v0.1.0 yet.
 
 ### Installing on the eMMC
 
