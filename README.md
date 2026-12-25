@@ -20,7 +20,7 @@ Bluetooth chip. This is not the BuzzTV E2 or E2 SE, which have other hardware.
 | Ethernet | works, gigabit: 117 MB/s receive, 110 MB/s send |
 | HDMI picture | works |
 | Sound | works on HDMI and on the AV jack (AUX), each can be switched off, see [Sound](#sound) |
-| WiFi | the driver and firmware load, networks are found on 2.4 and 5 GHz; connecting untested |
+| WiFi | works, connected on 5 GHz (80 MHz, 585 Mbit/s link rate); on 2.4 GHz only the search is tested |
 | Bluetooth | works, device search; pairing untested |
 | GPU (Mali-G31, `panfrost`) | works with Mesa, up to 800 MHz; not included in the image |
 | Video decoder | H.264 and VP9 in hardware, bit-exact, up to 1080p60 tested; see [Video playback](#video-playback). HEVC and MPEG-1/2 untested |
@@ -57,17 +57,18 @@ After every login an overview shows the kernel, temperature, memory, storage and
 ### TV interface (optional)
 
 [cloudkey-media](https://github.com/RayTrunk/cloudkey-media) turns the box into a TV box with live TV, YouTube, radio,
-news and weather. It comes from our [package repository](https://github.com/RayTrunk/cloudkey-apt):
+news and weather. The image already knows the
+[package repository](https://github.com/RayTrunk/cloudkey-apt) it comes from:
 
 ```sh
-curl -fLO https://raytrunk.github.io/cloudkey-apt/cloudkey-archive-keyring.deb
-sudo apt install ./cloudkey-archive-keyring.deb
 sudo apt update
 sudo apt install cloudkey-media cloudkey-mpv
+sudo apt install --no-install-recommends cog gstreamer1.0-alsa gstreamer1.0-gl \
+    gstreamer1.0-plugins-bad gstreamer1.0-plugins-good   # only for YouTube
 sudo systemctl enable --now cloudkey-media@$USER   # starts it on the TV, now and at every boot
 ```
 
-YouTube needs decoder fixes that are not in the kernel of release v0.1.0 yet.
+YouTube needs kernel -5 or newer (`uname -r`): older ones show stripes and stop after a seek.
 
 ### Installing on the eMMC
 
@@ -148,6 +149,9 @@ back. `/boot` is a FAT partition, so if a new kernel does not start, the files c
 computer. `--file DIR` installs `Image`, `meson-sm1-buzztv-essential-e2.dtb` and `modules.tar.gz` from a
 local directory.
 
+The `cloudkey-*` commands are updated with `apt`. A box set up with an image from before 2026-12-25 needs the
+[package repository](https://github.com/RayTrunk/cloudkey-apt#use-on-a-box) for this.
+
 ## WiFi and Bluetooth
 
 The firmware of the RTL8822CS comes from the Debian package `firmware-realtek`.
@@ -206,7 +210,9 @@ is in this group.
   "clk: Disabling unused clocks".
 - USB OTG controller in dual role mode; in host only mode its driver did not start.
 - HDMI and AV sound are switched on after `alsa-restore.service`; a udev rule was too early.
-- Video decoder of meson-sm1-codecs in the kernel (see above).
+- Video decoder of meson-sm1-codecs in the kernel (see above), with fixes for changes of the picture size, for seeking and
+  for pictures that were overwritten while they were still shown (`patches/linux/`).
+- Boot logo in the vendor U-Boot, loaded from `/boot/logo.bmp` after the logo of the vendor.
 - The eMMC installer keeps the vendor boot loader and its partition layout. Installers of other images
   that write their own U-Boot to the eMMC leave this box unable to start.
 - Kernel messages stay off the console (`loglevel=3`), so they do not cover the login.
@@ -220,7 +226,8 @@ Requires Debian 13 (WSL works) with `gcc-aarch64-linux-gnu`, `mmdebstrap`, `qemu
    (applies `patches/linux/`; configuration: `kernel/config` plus `kernel/debian.config`, device tree:
    `dts/meson-sm1-buzztv-essential-e2.dts`)
 2. **Root filesystem:** `rootfs/build.sh OUT_DIR` (optionally with your own `authorized_keys` file); it
-   downloads the decoder firmware of CoreELEC, see above
+   downloads the decoder firmware of CoreELEC, see above. The released images use the shared root filesystem of
+   [cloudkey-rootfs](https://github.com/RayTrunk/cloudkey-rootfs) instead, with package repository.
 3. **Image:** `tools/build-image.sh rootfs/rootfs.tar IMAGE.img`
 
 No boot loader is built: the box only starts the signed one of the vendor.
