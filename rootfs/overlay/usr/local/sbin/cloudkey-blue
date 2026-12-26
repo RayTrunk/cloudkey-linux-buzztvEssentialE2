@@ -116,14 +116,20 @@ search() {
 	pair "$c"
 }
 pair() {
-	local m=$1 name
+	local m=$1 name kind agent=NoInputNoOutput
 	name=$(label "$m")
+	IFS=$US read -r _ kind _ < <(describe "$m")
 	clear
 	echo "Pairing with $name ($m) ..."
-	echo "If the device shows a code, confirm it there and type yes here."
+	case $kind in
+	keyboard|phone|computer|tablet)	# only these can show or confirm a code
+		agent=KeyboardDisplay
+		echo "If the device shows a code, confirm it there and type yes here." ;;
+	esac
 	echo
-	timeout 60 bluetoothctl --agent KeyboardDisplay pair "$m"
-	if [ "$(state "$m")" = new ]; then
+	timeout 60 bluetoothctl --agent $agent pair "$m"
+	# a connection alone is not enough, it is also there while the pairing fails
+	if ! bt info "$m" | grep -q 'Paired: yes'; then
 		echo; read -rp "Pairing failed. Press Enter to return to the menu " _ || true
 		return 1
 	fi
